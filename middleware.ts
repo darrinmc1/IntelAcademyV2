@@ -128,6 +128,9 @@ export async function middleware(request: NextRequest) {
   for (const bot of BLOCKED_BOTS) {
     if (uaLower.includes(bot.toLowerCase())) {
       if (isAeoPath) break
+      // Mailbox providers send RFC 8058 one-click unsubscribes from server
+      // clients. Never block an opt-out.
+      if (url === "/api/unsubscribe") break
       if (url.startsWith("/api/") || url.startsWith("/admin/")) {
         return new NextResponse("Forbidden", { status: 403 })
       }

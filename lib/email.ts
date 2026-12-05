@@ -1,17 +1,30 @@
 // lib/email.ts - Resend transactional send
-// Install: npm i resend
 //
-// Usage:
-//   import { sendWelcome, sendAdminNotification } from "@/lib/email";
-//   await sendWelcome({ email, name });
+// Every send to a visitor goes through assertCanEmail (fails closed: no
+// signing secret, no readable global suppression list, or a suppressed
+// address means nothing is sent) and carries a signed unsubscribe link plus
+// RFC 8058 List-Unsubscribe headers. Admin notifications go only to
+// NOTIFY_EMAIL (the owner inbox) and are not gated.
+//
+// The PIN reset email is the one visitor send that is not gated: it is a
+// security message the person just asked for, and blocking it would lock a
+// suppressed member out of their account. It still never carries marketing.
 
 import { Resend } from "resend";
+import {
+  SITE_BRAND,
+  assertCanEmail,
+  brandedFrom,
+  emailFooter,
+  escapeHtml,
+  listUnsubscribeHeaders,
+  siteOrigin,
+} from "@/lib/email/unsubscribe";
 
 const apiKey = process.env.RESEND_API_KEY;
-const FROM = process.env.RESEND_FROM ?? "noreply@example.com";
-const REPLY_TO = process.env.RESEND_REPLY_TO ?? undefined;
-const SITE_NAME = process.env.NEXT_PUBLIC_SITE_NAME ?? "Our site";
-const NOTIFY = process.env.NOTIFY_EMAIL; // e.g. darrinmc1@yahoo.com
+const REPLY_TO = process.env.RESEND_REPLY_TO?.trim() || undefined;
+const SITE_NAME = process.env.NEXT_PUBLIC_SITE_NAME ?? SITE_BRAND;
+const NOTIFY = process.env.NOTIFY_EMAIL;
 
 const resend = apiKey ? new Resend(apiKey) : null;
 
@@ -20,46 +33,66 @@ type SendResult = { ok: true } | { ok: false; reason: string };
 async function send(
   to: string | string[],
   subject: string,
-  html: string
+  html: string,
+  extra: { text?: string; headers?: Record<string, string> } = {}
 ): Promise<SendResult> {
   if (!resend) {
-    console.warn("[email] RESEND_API_KEY not set - skipping send", { to, subject });
+    console.warn("[email] RESEND_API_KEY not set - skipping send", { subject });
     return { ok: false, reason: "resend_not_configured" };
   }
-  if (FROM === "noreply@example.com") {
-    console.warn(
-      "[email] RESEND_FROM not set - using placeholder that Resend will reject. Set RESEND_FROM to a verified sender.",
-      { to, subject }
-    );
-  }
+  const from = brandedFrom();
   const { data, error } = await resend.emails.send({
-    from: FROM,
+    from,
     to,
     subject,
     html,
-    replyTo: REPLY_TO,
+    ...(extra.text ? { text: extra.text } : {}),
+    ...(extra.headers ? { headers: extra.headers } : {}),
+    ...(REPLY_TO ? { replyTo: REPLY_TO } : {}),
   });
   if (error) {
-    console.error("[email] send failed", { to, subject, from: FROM, error });
+    console.error("[email] send failed", { subject, error });
     return { ok: false, reason: error.name ?? "send_error" };
   }
-  console.log("[email] sent", { to, subject, id: data?.id });
+  console.log("[email] sent", { subject, id: data?.id });
   return { ok: true };
+}
+
+/** Gate + footer + headers for one visitor address. */
+async function sendToVisitor(
+  to: string,
+  subject: string,
+  bodyHtml: string,
+  bodyText: string
+): Promise<SendResult> {
+  const allowed = await assertCanEmail(to);
+  if (!allowed) return { ok: false, reason: "suppressed_or_unconfigured" };
+  const origin = siteOrigin();
+  const footer = emailFooter(origin, to);
+  const html = bodyHtml.replace("<!--FOOTER-->", footer.html);
+  return send(to, subject, html, {
+    text: `${bodyText}${footer.text}`,
+    headers: listUnsubscribeHeaders(origin, to),
+  });
 }
 
 export async function sendWelcome(args: { email: string; name?: string }) {
   const subject = `Welcome to ${SITE_NAME}`;
   const greeting = args.name ? `Hi ${args.name},` : "Hi there,";
+  const body =
+    "Thanks for signing up. You'll be the first to know about new modules, updates, and early-access features.";
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 560px; margin: 0 auto; padding: 24px;">
-      <h2 style="color: #2E4A7C;">Welcome to ${SITE_NAME}</h2>
-      <p>${greeting}</p>
-      <p>Thanks for signing up. You'll be the first to know about new modules, updates, and early-access features.</p>
-      <p>If this wasn't you, just ignore this email and you won't hear from us again.</p>
-      <p style="margin-top: 32px; color: #888; font-size: 14px;">- The ${SITE_NAME} team</p>
+      <h2 style="color: #2E4A7C;">Welcome to ${escapeHtml(SITE_NAME)}</h2>
+      <p>${escapeHtml(greeting)}</p>
+      <p>${escapeHtml(body)}</p>
+      <p>If this wasn't you, use the unsubscribe link below and you won't hear from us again.</p>
+      <p style="margin-top: 32px; color: #888; font-size: 14px;">- The ${escapeHtml(SITE_NAME)} team</p>
+      <!--FOOTER-->
     </div>
   `;
-  return send(args.email, subject, html);
+  const text = `${greeting}\n\n${body}\n\nIf this wasn't you, use the unsubscribe link below.`;
+  return sendToVisitor(args.email, subject, html, text);
 }
 
 export async function sendAdminNotification(args: {
@@ -115,6 +148,7 @@ function shell(title: string, body: string) {
       <h2 style="color:#2E4A7C;">${title}</h2>
       ${body}
       <p style="margin-top:32px;color:#888;font-size:14px;">- ${SITE_NAME}</p>
+      <!--FOOTER-->
     </div>
   `;
 }
@@ -134,7 +168,7 @@ export async function sendReviewSubmitted(args: {
     "New content awaiting review",
     `<p><strong>${args.editorName}</strong> submitted "<strong>${args.contentTitle}</strong>" for review.</p>
      <p>Open the reviews dashboard to approve or reject it.</p>`
-  );
+  ).replace("<!--FOOTER-->", "");
   return send(NOTIFY, subject, html);
 }
 
@@ -153,7 +187,8 @@ export async function sendReviewApproved(args: {
     "Your content is live ✅",
     `<p>"<strong>${args.contentTitle}</strong>" was approved by ${args.reviewerName} and is now published.</p>${note}`
   );
-  return send(args.to, subject, html);
+  const text = `"${args.contentTitle}" was approved by ${args.reviewerName} and is now published.`;
+  return sendToVisitor(args.to, subject, html, text);
 }
 
 /** Sent to the editor when their content is rejected. */
@@ -170,7 +205,8 @@ export async function sendReviewRejected(args: {
      <p style="background:#f6f6f6;border-left:3px solid #2E4A7C;padding:12px;"><strong>Feedback:</strong><br/>${args.feedback}</p>
      <p>Edit and resubmit when ready.</p>`
   );
-  return send(args.to, subject, html);
+  const text = `"${args.contentTitle}" needs revisions before it can go live.\n\nFeedback: ${args.feedback}`;
+  return sendToVisitor(args.to, subject, html, text);
 }
 
 /** Sent to a user who requested a 4-digit PIN reset. Link expires in 1 hour. */
@@ -189,6 +225,7 @@ export async function sendPinResetEmail(
      </p>
      <p style="font-size:12px;color:#666;">Or paste this link into your browser:<br/>${resetUrl}</p>
      <p style="font-size:12px;color:#666;">If you didn't request this, ignore this email — your PIN won't change.</p>`
-  );
+  ).replace("<!--FOOTER-->", "");
+  // Security message the person asked for: not gated (see the note at the top).
   return send(email, subject, html);
 }
