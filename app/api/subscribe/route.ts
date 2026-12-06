@@ -7,6 +7,7 @@ import { supabaseAdmin } from "@/lib/supabase";
 import { addToMailchimp } from "@/lib/mailchimp";
 import { sendWelcome, sendAdminNotification } from "@/lib/email";
 import { saveToHq } from "@/lib/hq-subscribe"
+import { liftSuppressionOnSignup } from "@/lib/email/suppression";
 
 const SITE_KEY = process.env.SITE_KEY || "intel-academy";
 
@@ -64,6 +65,9 @@ export async function POST(req: NextRequest) {
     else dbWrote = true;
   }
 
+  // A fresh form submit is fresh consent: lift any earlier unsubscribe so
+  // the welcome and later emails can send again. Nothing else lifts it.
+  await liftSuppressionOnSignup(email);
   // 2. Push to Mailchimp (best-effort – don't fail the request if this errors)
   // Always copy the signup to the shared HQ subscribers list.
   const hqSaved = await saveToHq(SITE_KEY, email, source)

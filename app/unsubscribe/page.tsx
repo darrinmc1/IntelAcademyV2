@@ -12,11 +12,11 @@ function UnsubscribeForm() {
   const [status, setStatus] = useState<"idle" | "done" | "error">("idle")
   const [message, setMessage] = useState("")
 
-  async function submit() {
+  async function submit(scope: "marketing" | "all") {
     const res = await fetch("/api/unsubscribe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, token }),
+      body: JSON.stringify({ email, token, scope }),
     })
     const data = (await res.json().catch(() => ({}))) as { error?: string }
     if (!res.ok) {
@@ -25,23 +25,28 @@ function UnsubscribeForm() {
       return
     }
     setStatus("done")
-    setMessage("You are unsubscribed. We will not email that address.")
+    setMessage(
+      scope === "marketing"
+        ? "Done. We will not send offers or sales emails to that address. Lessons and helpful material will still arrive."
+        : "You are unsubscribed. We will not email that address again, apart from receipts and account notices.",
+    )
   }
 
   return (
     <div className="mx-auto max-w-lg px-4 py-16">
       <h1 className="text-3xl font-bold tracking-tight">Unsubscribe</h1>
       <p className="mt-3 opacity-80">
-        This stops email from {SITE_BRAND} to {email || "the address on the link"}.
+        Choose what {SITE_BRAND} stops sending to {email || "the address on the link"}. “Stop offers and sales emails” keeps lessons and helpful material coming.
       </p>
       {status === "idle" ? (
-        <button
-          type="button"
-          onClick={submit}
-          className="mt-6 rounded-lg bg-slate-900 px-4 py-3 text-sm font-semibold text-white"
-        >
-          Unsubscribe
-        </button>
+        <div className="mt-6 flex flex-col gap-3 sm:flex-row">
+          <button type="button" onClick={() => submit("marketing")} className="rounded-lg px-4 py-3 text-sm font-semibold border border-current">
+            Stop offers and sales emails
+          </button>
+          <button type="button" onClick={() => submit("all")} className="rounded-lg bg-slate-900 px-4 py-3 text-sm font-semibold text-white">
+            Stop all emails
+          </button>
+        </div>
       ) : (
         <p className={`mt-6 text-sm ${status === "error" ? "text-red-700" : ""}`}>{message}</p>
       )}

@@ -5,7 +5,12 @@ import {
   siteOrigin,
   unsubscribeTokenMatches,
 } from "@/lib/email/unsubscribe"
-import { suppressDurable, suppressionConfigured } from "@/lib/email/suppression"
+import {
+  parseScope,
+  suppressDurable,
+  suppressionConfigured,
+  type SuppressionScope,
+} from "@/lib/email/suppression"
 
 export const runtime = "nodejs"
 
@@ -13,20 +18,23 @@ async function readEmailAndToken(request: NextRequest): Promise<{
   email: string | null
   token: string
   oneClick: boolean
+  scope: SuppressionScope
 }> {
   const url = new URL(request.url)
   let email = cleanEmail(url.searchParams.get("e"))
   let token = url.searchParams.get("t") ?? ""
   let oneClick = false
+  let scope: SuppressionScope = "all"
 
   const contentType = request.headers.get("content-type") || ""
   if (contentType.includes("application/json")) {
     const body = (await request.json().catch(() => null)) as
-      | { email?: unknown; token?: unknown }
+      | { email?: unknown; token?: unknown; scope?: unknown }
       | null
     if (body) {
       email = cleanEmail(body.email) ?? email
       if (typeof body.token === "string" && body.token) token = body.token
+      scope = parseScope(body.scope)
     }
   } else {
     const raw = await request.text().catch(() => "")
@@ -39,18 +47,26 @@ async function readEmailAndToken(request: NextRequest): Promise<{
     oneClick = oneClick || !contentType.includes("application/json")
   }
 
-  return { email, token, oneClick }
+  // One-click (List-Unsubscribe-Post) always stops everything: the person
+  // never saw the choice, so we take the Spam Act-safe reading.
+  if (oneClick) scope = "all"
+
+  return { email, token, oneClick, scope }
 }
 
 export async function POST(request: NextRequest) {
-  const { email, token, oneClick } = await readEmailAndToken(request)
+  const { email, token, oneClick, scope } = await readEmailAndToken(request)
   if (!email || !unsubscribeTokenMatches(email, token)) {
     return NextResponse.json({ error: "That unsubscribe link is not valid." }, { status: 400 })
   }
 
   if (suppressionConfigured()) {
     try {
-      await suppressDurable(email, oneClick ? "list-unsubscribe-one-click" : "unsubscribe-link")
+      await suppressDurable(
+        email,
+        oneClick ? "list-unsubscribe-one-click" : `unsubscribe-page-${scope}`,
+        scope,
+      )
     } catch (error) {
       console.error(
         "[unsubscribe] could not write to the suppression list:",
@@ -73,5 +89,5 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  return NextResponse.json({ ok: true })
+  return NextResponse.json({ ok: true, scope })
 }
