@@ -14,6 +14,7 @@ import { Resend } from "resend";
 import {
   SITE_BRAND,
   assertCanEmail,
+  type EmailCategory,
   brandedFrom,
   emailFooter,
   escapeHtml,
@@ -58,14 +59,19 @@ async function send(
   return { ok: true };
 }
 
-/** Gate + footer + headers for one visitor address. */
+/**
+ * Gate + footer + headers for one visitor address.
+ * category: transactional always sends; helpful is blocked by a stop-all;
+ * marketing is blocked by either unsubscribe choice.
+ */
 async function sendToVisitor(
   to: string,
   subject: string,
   bodyHtml: string,
-  bodyText: string
+  bodyText: string,
+  category: EmailCategory
 ): Promise<SendResult> {
-  const allowed = await assertCanEmail(to);
+  const allowed = await assertCanEmail(to, category);
   if (!allowed) return { ok: false, reason: "suppressed_or_unconfigured" };
   const origin = siteOrigin();
   const footer = emailFooter(origin, to);
@@ -92,7 +98,7 @@ export async function sendWelcome(args: { email: string; name?: string }) {
     </div>
   `;
   const text = `${greeting}\n\n${body}\n\nIf this wasn't you, use the unsubscribe link below.`;
-  return sendToVisitor(args.email, subject, html, text);
+  return sendToVisitor(args.email, subject, html, text, "helpful");
 }
 
 export async function sendAdminNotification(args: {
@@ -188,7 +194,7 @@ export async function sendReviewApproved(args: {
     `<p>"<strong>${args.contentTitle}</strong>" was approved by ${args.reviewerName} and is now published.</p>${note}`
   );
   const text = `"${args.contentTitle}" was approved by ${args.reviewerName} and is now published.`;
-  return sendToVisitor(args.to, subject, html, text);
+  return sendToVisitor(args.to, subject, html, text, "transactional");
 }
 
 /** Sent to the editor when their content is rejected. */
@@ -206,7 +212,7 @@ export async function sendReviewRejected(args: {
      <p>Edit and resubmit when ready.</p>`
   );
   const text = `"${args.contentTitle}" needs revisions before it can go live.\n\nFeedback: ${args.feedback}`;
-  return sendToVisitor(args.to, subject, html, text);
+  return sendToVisitor(args.to, subject, html, text, "transactional");
 }
 
 /** Sent to a user who requested a 4-digit PIN reset. Link expires in 1 hour. */

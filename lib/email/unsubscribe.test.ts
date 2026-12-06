@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   assertCanEmail,
+  categoryBlocked,
   emailFooter,
   listUnsubscribeHeaders,
   signUnsubscribe,
@@ -64,26 +65,26 @@ describe("assertCanEmail fails closed", () => {
   it("refuses without the signing secret", async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://fixture.supabase.co"
     process.env.SUPABASE_SERVICE_ROLE_KEY = "fixture-service-key"
-    expect(await assertCanEmail("a@b.co")).toBe(false)
+    expect(await assertCanEmail("a@b.co", "helpful")).toBe(false)
   })
 
   it("refuses without a suppression list", async () => {
     process.env.EMAIL_UNSUBSCRIBE_SECRET = SECRET
-    expect(await assertCanEmail("a@b.co")).toBe(false)
+    expect(await assertCanEmail("a@b.co", "helpful")).toBe(false)
   })
 
   it("refuses when the list lookup fails", async () => {
     configure()
     vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 500 })))
-    expect(await assertCanEmail("a@b.co")).toBe(false)
+    expect(await assertCanEmail("a@b.co", "helpful")).toBe(false)
   })
 
   it("refuses a suppressed address and allows a clear one", async () => {
     configure()
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ email: "a@b.co" }])))
-    expect(await assertCanEmail("a@b.co")).toBe(false)
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ email: "a@b.co", scope: "all" }])))
+    expect(await assertCanEmail("a@b.co", "helpful")).toBe(false)
     vi.stubGlobal("fetch", vi.fn(async () => Response.json([])))
-    expect(await assertCanEmail("a@b.co")).toBe(true)
+    expect(await assertCanEmail("a@b.co", "helpful")).toBe(true)
   })
 
   it("prefers the EMPIRE_HQ_* pair for the shared list", async () => {
@@ -92,9 +93,46 @@ describe("assertCanEmail fails closed", () => {
     process.env.EMPIRE_HQ_SERVICE_ROLE_KEY = "hq-key"
     const fetchMock = vi.fn(async () => Response.json([]))
     vi.stubGlobal("fetch", fetchMock)
-    expect(await assertCanEmail("a@b.co")).toBe(true)
+    expect(await assertCanEmail("a@b.co", "helpful")).toBe(true)
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url.startsWith("https://hq.supabase.co/rest/v1/email_suppressions")).toBe(true)
     expect((init.headers as Record<string, string>).apikey).toBe("hq-key")
   })
 })
+
+describe("email categories and unsubscribe scope", () => {
+  it("transactional always sends, even with nothing configured", async () => {
+    expect(await assertCanEmail("a@b.co", "transactional")).toBe(true)
+  })
+
+  it("marketing-only scope blocks marketing but not helpful mail", async () => {
+    configure()
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ email: "a@b.co", scope: "marketing" }])))
+    expect(await assertCanEmail("a@b.co", "marketing")).toBe(false)
+    expect(await assertCanEmail("a@b.co", "helpful")).toBe(true)
+  })
+
+  it("stop-all scope blocks helpful and marketing mail", async () => {
+    configure()
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ email: "a@b.co", scope: "all" }])))
+    expect(await assertCanEmail("a@b.co", "helpful")).toBe(false)
+    expect(await assertCanEmail("a@b.co", "marketing")).toBe(false)
+    expect(await assertCanEmail("a@b.co", "transactional")).toBe(true)
+  })
+
+  it("a legacy row with no scope counts as stop-all", async () => {
+    configure()
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ email: "a@b.co" }])))
+    expect(await assertCanEmail("a@b.co", "helpful")).toBe(false)
+  })
+
+  it("categoryBlocked matches the rules", () => {
+    expect(categoryBlocked("transactional", "all")).toBe(false)
+    expect(categoryBlocked("helpful", null)).toBe(false)
+    expect(categoryBlocked("helpful", "marketing")).toBe(false)
+    expect(categoryBlocked("helpful", "all")).toBe(true)
+    expect(categoryBlocked("marketing", "marketing")).toBe(true)
+    expect(categoryBlocked("marketing", "all")).toBe(true)
+  })
+})
+

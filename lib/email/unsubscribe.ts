@@ -1,8 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto"
 import {
-  isSuppressedDurable,
+  getSuppressionScope,
   normaliseEmail,
   suppressionConfigured,
+  type SuppressionScope,
 } from "@/lib/email/suppression"
 
 export const SITE_BRAND = "The Intel Analyst Academy"
@@ -94,12 +95,29 @@ export function emailFooter(origin: string, email: string): { text: string; html
 }
 
 /**
- * The gate every visitor-facing send goes through. Fails closed.
- * If the global list cannot be read, or the signing secret is missing so a
- * working unsubscribe link cannot be made, nothing is sent.
+ * What kind of email this is. It decides which unsubscribe choice blocks it.
+ *   transactional  receipts, password/PIN resets, course access, account notices. Always sends.
+ *   helpful        lessons, welcome, content newsletters. Blocked only by scope 'all'.
+ *   marketing      offers, sales, launch promos. Blocked by either scope.
+ * Every non-transactional email must carry emailFooter and listUnsubscribeHeaders.
  */
-export async function assertCanEmail(email: string): Promise<boolean> {
+export type EmailCategory = "transactional" | "helpful" | "marketing"
+
+export function categoryBlocked(category: EmailCategory, scope: SuppressionScope | null): boolean {
+  if (category === "transactional" || scope === null) return false
+  if (category === "marketing") return true
+  return scope === "all"
+}
+
+/**
+ * The gate every visitor-facing send goes through. Fails closed.
+ * Transactional mail always sends. For anything else, if the global list
+ * cannot be read, or the signing secret is missing so a working unsubscribe
+ * link cannot be made, nothing is sent.
+ */
+export async function assertCanEmail(email: string, category: EmailCategory): Promise<boolean> {
   if (!email) return false
+  if (category === "transactional") return true
   if (!signingSecretReady()) {
     console.error("[email] EMAIL_UNSUBSCRIBE_SECRET is not set, refusing to send")
     return false
@@ -109,7 +127,8 @@ export async function assertCanEmail(email: string): Promise<boolean> {
     return false
   }
   try {
-    if (await isSuppressedDurable(email)) return false
+    const scope = await getSuppressionScope(email)
+    if (categoryBlocked(category, scope)) return false
   } catch (error) {
     console.error(
       "[email] suppression list unreachable, refusing to send:",
